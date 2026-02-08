@@ -1,0 +1,7 @@
+gevent 
+redis
+psycopg2-binary 
+Authlib 
+openpyxl 
+Pillow
+sqlalchemy-bigquery

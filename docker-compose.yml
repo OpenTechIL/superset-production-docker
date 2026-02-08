@@ -1,0 +1,133 @@
+
+services:
+  # --- Database (Postgres) ---
+  db:
+    image: postgres:15
+    container_name: superset_db
+    environment:
+      POSTGRES_DB: superset
+      POSTGRES_USER: superset
+      POSTGRES_PASSWORD: superset_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d superset -U superset"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    volumes:
+      - db_data:/var/lib/postgresql/data:Z
+    networks:
+      - superset_net
+    restart: always
+
+  # --- Database Admin Interface (pgAdmin) ---
+  db-admin:
+    image: dpage/pgadmin4:latest
+    container_name: superset_db_admin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "8081:80"
+    networks:
+      - superset_net
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: always
+
+  # --- Cache (Valkey - Redis Alternative) ---
+  valkey:
+    image: valkey/valkey:7.2
+    container_name: superset_valkey
+    networks:
+      - superset_net
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Superset App ---
+  superset:
+    build: .
+    container_name: superset_app
+    # command: ["/app/docker/docker-init.sh"]
+    command: ["/app/docker/docker-bootstrap.sh", "app-gunicorn"]
+    environment:
+      SUPERSET_SECRET_KEY: "JPqqo15PghM4XwAbvYHSU8APkCHPO+QJ1KPWleVwZYK/+Jf6V+LkaP1g"
+      SQLALCHEMY_DATABASE_URI: "postgresql://superset:superset_password@db:5432/superset"
+      SUPERSET_LOAD_EXAMPLES: "no"
+      # CYPRESS_CONFIG: "false"
+    volumes:
+      - ./superset_config.py:/app/pythonpath/superset_config.py:Z
+    ports:
+      - "8088:8088"
+    depends_on:
+      db:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+    networks:
+      - superset_net
+    restart: always
+
+  # --- Superset Worker (For Async Queries/Reports) ---
+  superset-worker:
+    build: .
+    container_name: superset_worker
+    command: ["celery", "--app=superset.tasks.celery_app:app", "worker", "--pool=gevent", "-c", "500"]
+    environment:
+      SUPERSET_SECRET_KEY: "JPqqo15PghM4XwAbvYHSU8APkCHPO+QJ1KPWleVwZYK/+Jf6V+LkaP1g"
+      SQLALCHEMY_DATABASE_URI: "postgresql://superset:superset_password@db:5432/superset"
+    volumes:
+      - ./superset_config.py:/app/pythonpath/superset_config.py:Z
+    depends_on:
+      db:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      # superset:
+      #   condition: service_healthy
+    networks:
+      - superset_net
+    restart: always
+
+  # --- Superset Beat (Scheduler) ---
+  superset-beat:
+    build: .
+    container_name: superset_beat
+    command: ["celery", "--app=superset.tasks.celery_app:app", "beat", "-s","/tmp/celerybeat-schedule"]
+    environment:
+      SUPERSET_SECRET_KEY: "JPqqo15PghM4XwAbvYHSU8APkCHPO+QJ1KPWleVwZYK/+Jf6V+LkaP1g"
+      SQLALCHEMY_DATABASE_URI: "postgresql://superset:superset_password@db:5432/superset"
+    volumes:
+      - ./superset_config.py:/app/pythonpath/superset_config.py:Z
+    depends_on:
+      db:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      superset-worker:
+        condition: service_started  # Beat just needs the worker to exist, not necessarily be "healthy"
+      superset:
+        condition: service_healthy
+    networks:
+      - superset_net
+    restart: always
+
+networks:
+  superset_net:
+    driver: bridge
+
+volumes:
+  db_data:
